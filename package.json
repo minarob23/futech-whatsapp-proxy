@@ -1,0 +1,24 @@
+{
+  "name": "futech-whatsapp-proxy",
+  "version": "1.0.0",
+  "description": "Transparent WhatsApp proxy bridge forwarding group prompts to a 1-on-1 target chat.",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test"
+  },
+  "keywords": [
+    "whatsapp",
+    "baileys",
+    "proxy",
+    "bot"
+  ],
+  "license": "ISC",
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.0",
+    "dotenv": "^18.0.10",
+    "pino": "^10.4.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}
