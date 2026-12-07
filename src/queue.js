@@ -31,7 +31,7 @@ export function formatTimeoutMessage(responseTimeoutMs, template = DEFAULT_TIMEO
 export class PromptQueue {
   /**
    * @param {object} options
-   * @param {(prompt: string) => Promise<void>} options.sendToTarget
+   * @param {(prompt: string, originalMsg?: object) => Promise<void>} options.sendToTarget
    * @param {(text: string, originalMsg: object) => Promise<void>} options.sendToGroup
    * @param {object} [options.logger]
    * @param {number} [options.responseTimeoutMs=30000]
@@ -144,7 +144,7 @@ export class PromptQueue {
    */
   handleTargetReply(responseText) {
     if (!this.pendingWaiter) {
-      this.logger.debug('Received message from target chat while no request is pending; ignoring');
+      this.logger.info('Ignored message from target chat while no request is pending (timed out or direct DM)');
       return false;
     }
 
@@ -228,7 +228,7 @@ export class PromptQueue {
     );
 
     try {
-      const responseText = await this._requestTargetResponse(item.prompt);
+      const responseText = await this._requestTargetResponse(item.prompt, item.originalMsg);
       if (this.stopped) return;
 
       await this.sendToGroup(formatReply(responseText, this.replyPrefix), item.originalMsg);
@@ -265,9 +265,10 @@ export class PromptQueue {
    * Registers the response waiter before sending to the target chat to avoid race conditions
    * if the reply arrives immediately.
    * @param {string} prompt
+   * @param {object} [originalMsg]
    * @returns {Promise<string>}
    */
-  _requestTargetResponse(prompt) {
+  _requestTargetResponse(prompt, originalMsg) {
     let timer = null;
     let settled = false;
 
@@ -306,7 +307,7 @@ export class PromptQueue {
       };
 
       Promise.resolve()
-        .then(() => this.sendToTarget(prompt))
+        .then(() => this.sendToTarget(prompt, originalMsg))
         .catch((sendErr) => {
           finishReject(sendErr);
         });

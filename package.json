@@ -15,9 +15,13 @@
     "bot"
   ],
   "license": "ISC",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.0.0",
     "dotenv": "^18.0.10",
+    "mongodb": "^7.9.1",
     "pino": "^10.4.0",
     "qrcode-terminal": "^0.12.0"
   }

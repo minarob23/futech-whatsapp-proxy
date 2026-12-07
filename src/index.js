@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import pino from 'pino';
 import { PromptQueue } from './queue.js';
+import { startHealthServer } from './server.js';
 import {
   DEFAULT_WHATSAPP_OPTIONS,
   createWhatsAppClient,
@@ -55,7 +56,27 @@ const config = {
     process.env.ALLOW_SELF_GROUP_TRIGGERS,
     DEFAULT_WHATSAPP_OPTIONS.allowSelfGroupTriggers
   ),
+  forwardGroupContext: parseBoolean(
+    process.env.FORWARD_GROUP_CONTEXT,
+    DEFAULT_WHATSAPP_OPTIONS.forwardGroupContext
+  ),
+  groupContextStyle: parseString(
+    process.env.GROUP_CONTEXT_STYLE,
+    DEFAULT_WHATSAPP_OPTIONS.groupContextStyle
+  ),
+  maxGroupContextMembers: parseNonNegativeInt(
+    process.env.MAX_GROUP_CONTEXT_MEMBERS,
+    DEFAULT_WHATSAPP_OPTIONS.maxGroupContextMembers
+  ),
   authDir: parseString(process.env.AUTH_DIR, 'auth_info_baileys'),
+  authStoreMode: parseString(process.env.AUTH_STORE, DEFAULT_WHATSAPP_OPTIONS.authStoreMode),
+  mongoUri: typeof process.env.MONGODB_URI === 'string' ? process.env.MONGODB_URI.trim() : '',
+  mongoDbName: parseString(process.env.MONGODB_DB_NAME, DEFAULT_WHATSAPP_OPTIONS.mongoDbName),
+  mongoCollection: parseString(process.env.MONGODB_COLLECTION, DEFAULT_WHATSAPP_OPTIONS.mongoCollection),
+  mongoBatchSize: parsePositiveInt(process.env.MONGO_BATCH_SIZE, DEFAULT_WHATSAPP_OPTIONS.mongoBatchSize),
+  enableHealthServer: parseBoolean(process.env.ENABLE_HEALTH_SERVER, true),
+  host: parseString(process.env.HOST, '0.0.0.0'),
+  port: parsePositiveInt(process.env.PORT, 7860),
   responseTimeoutMs: parsePositiveInt(process.env.RESPONSE_TIMEOUT_MS, 30_000),
   queueDelayMs: parseOptionalNonNegativeInt(process.env.QUEUE_DELAY_MS),
   queueMinDelayMs: parseNonNegativeInt(process.env.QUEUE_MIN_DELAY_MS, 1500),
@@ -117,6 +138,7 @@ const logger = pino({
 
 let queue;
 let whatsapp;
+let healthServer;
 let isShuttingDown = false;
 
 async function shutdown(reason, exitCode = 0) {
@@ -126,17 +148,26 @@ async function shutdown(reason, exitCode = 0) {
   logger.info({ reason }, 'Shutting down WhatsApp Proxy Bot...');
   queue?.stop();
   await whatsapp?.stop();
+  await healthServer?.close();
   process.exit(exitCode);
 }
 
 whatsapp = createWhatsAppClient({
   authDir: config.authDir,
+  authStoreMode: config.authStoreMode,
+  mongoUri: config.mongoUri,
+  mongoDbName: config.mongoDbName,
+  mongoCollection: config.mongoCollection,
+  mongoBatchSize: config.mongoBatchSize,
   groupJid: config.groupJid,
   targetJid: config.targetJid,
   botPhoneNumber: config.botPhoneNumber,
   pairingMode: config.pairingMode,
   triggerPrefix: config.triggerPrefix,
   allowSelfGroupTriggers: config.allowSelfGroupTriggers,
+  forwardGroupContext: config.forwardGroupContext,
+  groupContextStyle: config.groupContextStyle,
+  maxGroupContextMembers: config.maxGroupContextMembers,
   maxStoredMessages: config.maxStoredMessages,
   connectWaitTimeoutMs: config.connectWaitTimeoutMs,
   baseReconnectDelayMs: config.baseReconnectDelayMs,
@@ -152,7 +183,15 @@ whatsapp = createWhatsAppClient({
   onGroupTrigger: ({ prompt, originalMsg }) => {
     queue.enqueue({ prompt, originalMsg });
   },
-  onTargetMessage: ({ text }) => {
+  onTargetMessage: ({ text, message }) => {
+    logger.info(
+      {
+        messageId: message?.key?.id,
+        remoteJid: message?.key?.remoteJid,
+        replyPreview: text.slice(0, 80),
+      },
+      'Received reply from target chat'
+    );
     queue.handleTargetReply(text);
   },
   onLoggedOut: ({ reason }) => {
@@ -164,7 +203,7 @@ whatsapp = createWhatsAppClient({
 });
 
 queue = new PromptQueue({
-  sendToTarget: (prompt) => whatsapp.sendToTarget(prompt),
+  sendToTarget: (prompt, originalMsg) => whatsapp.sendToTarget(prompt, originalMsg),
   sendToGroup: (text, originalMsg) => whatsapp.sendToGroup(text, originalMsg),
   logger: logger.child({ module: 'queue' }),
   responseTimeoutMs: config.responseTimeoutMs,
@@ -204,13 +243,44 @@ async function main() {
       targetJid: configuredTarget || '(unset)',
       botPhoneNumber: configuredBotPhone || '(unset)',
       pairingMode: config.pairingMode,
+      authStore: whatsapp.config.authStore,
       triggerPrefix: config.triggerPrefix,
       replyPrefix: config.replyPrefix || '(none)',
+      forwardGroupContext: config.forwardGroupContext,
+      groupContextStyle: config.groupContextStyle,
+      maxGroupContextMembers: config.maxGroupContextMembers,
       responseTimeoutMs: config.responseTimeoutMs,
       authDir: config.authDir,
     },
     'Starting FuTech WhatsApp Proxy Bot'
   );
+
+  if (process.env.SPACE_ID && whatsapp.config.authStore !== 'mongo') {
+    logger.warn(
+      'Running on Hugging Face Spaces without MONGODB_URI; local auth files will reset when the Space restarts.'
+    );
+  }
+
+  if (config.enableHealthServer) {
+    try {
+      healthServer = await startHealthServer({
+        host: config.host,
+        port: config.port,
+        logger,
+        getStatus: () => ({
+          whatsappConnected: whatsapp.isConnected,
+          authStore: whatsapp.config.authStore,
+          queuedPrompts: queue.size,
+        }),
+      });
+    } catch (err) {
+      if (err?.code === 'EADDRINUSE' && !process.env.SPACE_ID) {
+        logger.warn({ port: config.port }, 'Health HTTP port already in use; continuing without health server');
+      } else {
+        throw err;
+      }
+    }
+  }
 
   if (!configuredGroup) {
     logger.warn(
@@ -225,3 +295,4 @@ main().catch((err) => {
   logger.fatal({ err }, 'Failed to start WhatsApp Proxy Bot');
   shutdown('startupFailure', 1);
 });
+
